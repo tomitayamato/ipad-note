@@ -1,6 +1,6 @@
 // スキャンした本のリーダー：縦向き = 1ページ / 横向き = 見開き、スワイプでページ送り（漫画アプリのように）
 import { db } from './db.js';
-import { $, el, toast } from './ui.js';
+import { $, el, toast, showMenu } from './ui.js';
 import { readingOrder } from './scan.js';
 
 const viewEl = $('#reader-view');
@@ -27,7 +27,7 @@ export async function openReader(b, opts) {
   viewEl.classList.remove('immersive');
   updateDirButton();
   spread = isLandscape();
-  pos = align(Math.min(book.lastPage || 0, Math.max(0, order.length - 1)));
+  pos = startOf(Math.min(book.lastPage || 0, Math.max(0, order.length - 1)));
   render();
 }
 
@@ -47,8 +47,19 @@ function save() {
 
 /* ---------- 表示 ---------- */
 const isLandscape = () => stageEl.clientWidth > stageEl.clientHeight;
-const step = () => (spread ? 2 : 1);
-const align = (p) => (spread ? p - (p % 2) : p);
+// 見開きの組み合わせ：spreadOffset = 1 なら最初のページだけ1枚で、以降 (2,3)(4,5)… の組
+const off = () => (spread ? book.spreadOffset || 0 : 0);
+// p を含む表示単位（1ページ or 見開き）の先頭
+function startOf(p) {
+  if (!spread) return p;
+  const o = off();
+  if (o && p === 0) return 0;
+  return p - (((p - o) % 2) + 2) % 2;
+}
+// s から始まる表示単位のページ数
+const lenAt = (s) => (!spread || (off() && s === 0) ? 1 : 2);
+const nextStart = (s) => s + lenAt(s);
+const prevStart = (s) => (s <= 0 ? -1 : startOf(s - 1));
 // 「次のページ」が画面のどちら側から来るか：右開き = 左側 / 左開き = 右側
 const nextSide = () => (book.dir === 'rtl' ? -1 : 1);
 
@@ -78,7 +89,7 @@ function slideFor(p) {
     slide.append(el('div', { class: 'reader-end', text: p < 0 ? '最初のページです' : '最後のページです' }));
     return slide;
   }
-  const list = spread ? order.slice(p, p + 2) : [order[p]];
+  const list = order.slice(p, p + lenAt(p));
   if (list.length === 2) {
     slide.classList.add('two');
     // 右開きは「先のページ」が右側
@@ -97,20 +108,20 @@ function render() {
   track.innerHTML = '';
   const n = nextSide();
   const cur = slideFor(pos);
-  const next = slideFor(pos + step());
-  const prev = slideFor(pos - step());
+  const next = slideFor(nextStart(pos));
+  const prev = slideFor(prevStart(pos));
   next.style.transform = `translateX(${n * 100}%)`;
   prev.style.transform = `translateX(${-n * 100}%)`;
   track.append(prev, cur, next);
   const total = order.length;
-  const last = Math.min(pos + step(), total);
-  $('#reader-num').textContent = total ? (spread && last - pos === 2 ? `${pos + 1}-${last}` : `${pos + 1}`) + ` / ${total}` : '0 / 0';
+  const last = Math.min(nextStart(pos), total);
+  $('#reader-num').textContent = total ? (last - pos === 2 ? `${pos + 1}-${last}` : `${pos + 1}`) + ` / ${total}` : '0 / 0';
   trimUrls();
 }
 
 // side = -1（左側のページへ）/ +1（右側のページへ）
 function go(side) {
-  const target = side === nextSide() ? pos + step() : pos - step();
+  const target = side === nextSide() ? nextStart(pos) : prevStart(pos);
   if (target < 0 || target >= order.length) {
     toast(target < 0 ? '最初のページです' : '最後のページです');
     return animateTo(0);
@@ -189,7 +200,7 @@ new ResizeObserver(() => {
   const s = isLandscape();
   if (s !== spread) {
     spread = s;
-    pos = align(pos);
+    pos = startOf(pos);
   }
   render();
 }).observe(stageEl);
@@ -203,7 +214,7 @@ $('#reader-dir').addEventListener('click', () => {
   const current = order[pos];
   book.dir = book.dir === 'rtl' ? 'ltr' : 'rtl';
   order = readingOrder(recs, book.dir);
-  pos = align(Math.max(0, order.indexOf(current)));
+  pos = startOf(Math.max(0, order.indexOf(current)));
   updateDirButton();
   save();
   render();
@@ -211,3 +222,21 @@ $('#reader-dir').addEventListener('click', () => {
 });
 
 $('#reader-back').addEventListener('click', () => hooks.onExit && hooks.onExit());
+
+// 横向き（見開き）で、組み合わせが 3｜4 のようにずれている時に直す
+$('#reader-more').addEventListener('click', (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  showMenu(r.right - 260, r.bottom + 6, [
+    {
+      label: '見開きの組み合わせを1ページずらす',
+      action: () => {
+        const current = order[pos];
+        book.spreadOffset = book.spreadOffset ? 0 : 1;
+        pos = startOf(Math.max(0, order.indexOf(current)));
+        save();
+        render();
+        toast(spread ? '見開きの組み合わせを変えました' : '横向きにした時の見開きの組み合わせを変えました');
+      },
+    },
+  ]);
+});

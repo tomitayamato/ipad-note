@@ -628,3 +628,8 @@ svg.filled, .round-btn svg circle { fill: currentColor; stroke: none; }
   pointer-events: none;
 }
 #reader-view.immersive .reader-num { opacity: 0; }
+
+/* PDF読み込みの見本 */
+.pdf-preview-box { display: grid; place-items: center; min-height: 120px; padding: 8px; background: #2a2622; border-radius: 10px; }
+.pdf-preview { display: block; max-width: 100%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .4); }
+.dialog { max-height: calc(100vh - 32px); overflow-y: auto; }

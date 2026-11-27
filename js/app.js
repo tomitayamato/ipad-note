@@ -5,7 +5,7 @@ import { PAPERS } from './render.js';
 import { $, el, showMenu, hideMenu, openDialog, confirmDialog, toast, saveFile } from './ui.js';
 import { openEditor, closeEditor } from './editor.js';
 import { openReader, closeReader } from './reader.js';
-import { importPdf, thumbnail } from './scan.js';
+import { openPdf, renderPdfPage, guessLayout, rotateCanvas, importPdf, thumbnail } from './scan.js';
 import { exportPdfFlow } from './pdf.js';
 
 export const COVER_COLORS = ['#b23a48', '#2d6a8f', '#3c7a4a', '#c47f2c', '#6a4c93', '#2f3e46', '#b5838d', '#8d6e63'];
@@ -443,24 +443,79 @@ async function addNotebook() {
 
 /* ---------- PDF（Adobe Scan など）の読み込み ---------- */
 async function importPdfFile(file) {
-  const state = { name: file.name.replace(/\.pdf$/i, ''), dir: 'rtl', shelfId: shelves[0].id };
+  // まずPDFを開き、最初のページを見本として描く
+  const t0 = toast('PDFを開いています…', { persist: true });
+  let doc;
+  let sample;
+  try {
+    doc = await openPdf(file);
+    sample = await renderPdfPage(doc, 1, 900);
+    t0.close();
+  } catch (e) {
+    console.error(e);
+    t0.close();
+    if (doc) doc.destroy();
+    return toast(navigator.onLine ? 'このPDFは読み込めませんでした' : '初回の読み込みにはインターネット接続が必要です');
+  }
+
+  const guess = guessLayout(sample);
+  const state = {
+    name: file.name.replace(/\.pdf$/i, ''),
+    dir: 'ltr',
+    shelfId: shelves[0].id,
+    rotate: guess.rotate,
+    split: guess.split ? 'split' : 'single',
+  };
   const input = el('input', { type: 'text', maxlength: '40', value: state.name });
   input.addEventListener('input', () => (state.name = input.value));
-  const body = el('div', { class: 'form' }, [el('label', { class: 'field' }, [el('span', { text: '本の名前' }), input])]);
-  const segField = (label, options, key) => {
+
+  // 見本：回転・分割の結果をその場で表示
+  const preview = el('canvas', { class: 'pdf-preview' });
+  const drawPreview = () => {
+    const src = rotateCanvas(sample, state.rotate);
+    const k = Math.min(1, 300 / src.width, 220 / src.height);
+    preview.width = Math.round(src.width * k);
+    preview.height = Math.round(src.height * k);
+    const x = preview.getContext('2d');
+    x.drawImage(src, 0, 0, preview.width, preview.height);
+    if (state.split === 'split') {
+      x.strokeStyle = '#c0392b';
+      x.lineWidth = 2;
+      x.setLineDash([6, 4]);
+      x.beginPath();
+      x.moveTo(preview.width / 2, 0);
+      x.lineTo(preview.width / 2, preview.height);
+      x.stroke();
+    }
+  };
+  const rotateBtns = el('div', { class: 'cover-buttons' }, [
+    el('button', { text: '↺ 左に回す', onclick: () => { state.rotate -= 90; drawPreview(); } }),
+    el('button', { text: '右に回す ↻', onclick: () => { state.rotate += 90; drawPreview(); } }),
+  ]);
+
+  const body = el('div', { class: 'form' }, [
+    el('div', { class: 'field' }, [
+      el('span', { text: '見本（1ページ目）：文字がまっすぐ読める向きにしてください' }),
+      el('div', { class: 'pdf-preview-box' }, preview),
+      rotateBtns,
+    ]),
+  ]);
+  const segField = (label, options, key, after) => {
     const seg = el('div', { class: 'seg wrap' });
     const draw = () => {
       seg.innerHTML = '';
       for (const [k, text] of options) {
-        seg.append(el('button', { class: k === state[key] ? 'active' : '', text, onclick: () => { state[key] = k; draw(); } }));
+        seg.append(el('button', { class: k === state[key] ? 'active' : '', text, onclick: () => { state[key] = k; draw(); if (after) after(); } }));
       }
     };
     draw();
     body.append(el('div', { class: 'field' }, [el('span', { text: label }), seg]));
   };
-  segField('開き方', [['rtl', '右開き（縦書き・漫画）'], ['ltr', '左開き（横書き）']], 'dir');
+  segField('ページの形', [['single', '1ページずつ'], ['split', '見開き（左右に分ける）']], 'split', drawPreview);
+  body.append(el('label', { class: 'field' }, [el('span', { text: '本の名前' }), input]));
+  segField('開き方', [['ltr', '左開き（横書き）'], ['rtl', '右開き（縦書き・漫画）']], 'dir');
   if (shelves.length > 1) segField('置く段', shelves.map((s) => [s.id, s.name]), 'shelfId');
-  body.append(el('p', { class: 'dialog-msg', text: '横長のページ（見開き）は、自動で左右の2ページに分けます。' }));
+  drawPreview();
 
   const ok = await openDialog({
     title: 'PDFを本として読み込む',
@@ -470,12 +525,19 @@ async function importPdfFile(file) {
       { label: '読み込む', value: true, primary: true, validate: () => state.name.trim() !== '' },
     ],
   });
-  if (!ok) return;
+  if (!ok) return doc.destroy();
   const t = toast('PDFを読み込んでいます…', { persist: true });
   try {
     await importPdf(
-      file,
-      { name: state.name.trim(), dir: state.dir, shelfId: state.shelfId, order: await nextOrder(state.shelfId) },
+      doc,
+      {
+        name: state.name.trim(),
+        dir: state.dir,
+        shelfId: state.shelfId,
+        order: await nextOrder(state.shelfId),
+        rotate: state.rotate,
+        split: state.split === 'split',
+      },
       (i, n) => t.update(`PDFを読み込んでいます… ${i}/${n}`),
     );
     t.close();
@@ -484,7 +546,7 @@ async function importPdfFile(file) {
   } catch (e) {
     console.error(e);
     t.close();
-    toast(navigator.onLine ? 'このPDFは読み込めませんでした' : '初回の読み込みにはインターネット接続が必要です');
+    toast('このPDFは読み込めませんでした');
   }
 }
 

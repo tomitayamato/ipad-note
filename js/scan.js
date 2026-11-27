@@ -31,7 +31,8 @@ function loadPdfjs() {
 
 const toBlob = (canvas, q = 0.85) => new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
 
-// 見開きの綴じ目（中央付近でいちばん暗い縦のライン）を探す。見つからなければ真ん中
+// 見開きの綴じ目（中央付近でいちばん暗い縦のライン）を探す
+// 戻り値：{ ratio: 分ける位置（0〜1）, found: 綴じ目らしい影があるか }
 function findGutter(src) {
   const w = 240;
   const h = Math.max(1, Math.round((src.height * w) / src.width));
@@ -41,21 +42,52 @@ function findGutter(src) {
   const x = c.getContext('2d', { willReadFrequently: true });
   x.drawImage(src, 0, 0, w, h);
   const d = x.getImageData(0, 0, w, h).data;
+  const lum = (i, y) => {
+    const k = (y * w + i) * 4;
+    return d[k] + d[k + 1] + d[k + 2];
+  };
+  // ページ全体の明るさの中央値（紙の色）
+  const sample = [];
+  for (let y = 0; y < h; y += 4) for (let i = 0; i < w; i += 4) sample.push(lum(i, y));
+  sample.sort((a, b) => a - b);
+  const paper = sample[Math.floor(sample.length / 2)];
+
+  const y0 = Math.round(h * 0.1);
+  const y1 = Math.round(h * 0.9);
   const cols = [];
   for (let i = Math.round(w * 0.42); i <= Math.round(w * 0.58); i++) {
     let sum = 0;
-    for (let y = Math.round(h * 0.1); y < h * 0.9; y++) {
-      const k = (y * w + i) * 4;
-      sum += d[k] + d[k + 1] + d[k + 2];
+    let darkRows = 0;
+    for (let y = y0; y < y1; y++) {
+      const v = lum(i, y);
+      sum += v;
+      if (v < paper * 0.92) darkRows++;
     }
-    cols.push([i, sum]);
+    cols.push({ i, sum, cont: darkRows / (y1 - y0) });
   }
-  const avg = cols.reduce((a, c2) => a + c2[1], 0) / cols.length;
-  const bv = Math.min(...cols.map((c2) => c2[1]));
-  if (bv >= avg * 0.93) return 0.5;
-  // いちばん暗い帯（綴じ目の影）の真ん中で分ける
-  const dark = cols.filter((c2) => c2[1] <= bv + (avg - bv) * 0.2).map((c2) => c2[0]);
-  return (Math.min(...dark) + Math.max(...dark)) / 2 / w;
+  const avg = cols.reduce((a, c2) => a + c2.sum, 0) / cols.length;
+  const bv = Math.min(...cols.map((c2) => c2.sum));
+  const dark = cols.filter((c2) => c2.sum <= bv + (avg - bv) * 0.2);
+  const ratio = (Math.min(...dark.map((c2) => c2.i)) + Math.max(...dark.map((c2) => c2.i))) / 2 / w;
+  // 綴じ目の影は上から下まで途切れずに続く（文字の行は途切れ途切れ）
+  const cont = Math.max(...dark.map((c2) => c2.cont));
+  const found = bv < avg * 0.93 && cont > 0.75;
+  return { ratio: found ? ratio : 0.5, found };
+}
+
+// 90°単位で回転したキャンバスを返す（deg：90 = 右回り、-90 = 左回り、180）
+export function rotateCanvas(src, deg) {
+  const d = ((deg % 360) + 360) % 360;
+  if (!d) return src;
+  const c = document.createElement('canvas');
+  const swap = d === 90 || d === 270;
+  c.width = swap ? src.height : src.width;
+  c.height = swap ? src.width : src.height;
+  const x = c.getContext('2d');
+  x.translate(c.width / 2, c.height / 2);
+  x.rotate((d * Math.PI) / 180);
+  x.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
 }
 
 function crop(src, sx, sw) {
@@ -108,14 +140,43 @@ export function readingOrder(recs, dir) {
   return out;
 }
 
-/**
- * PDF を読み込んで本として保存する
- * opts: { name, dir: 'rtl' | 'ltr', shelfId, order }
- */
-export async function importPdf(file, opts, onProgress) {
+// PDFを開く
+export async function openPdf(file) {
   const pdfjs = await loadPdfjs();
   const data = new Uint8Array(await file.arrayBuffer());
-  const doc = await withTimeout(pdfjs.getDocument({ data, isEvalSupported: false }).promise, 60000);
+  return withTimeout(pdfjs.getDocument({ data, isEvalSupported: false }).promise, 60000);
+}
+
+// PDFの1ページを画像（キャンバス）にする。longSide = 長い辺のピクセル数
+export async function renderPdfPage(doc, n, longSide = 2400) {
+  const page = await doc.getPage(n);
+  const base = page.getViewport({ scale: 1 });
+  const scale = Math.min(4, longSide / Math.max(base.width, base.height));
+  const vp = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vp.width);
+  canvas.height = Math.round(vp.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  page.cleanup();
+  return canvas;
+}
+
+// 最初のページから、向きと「見開きかどうか」の初期値を推測する
+//  横長＋綴じ目あり → 見開き（左右に分ける）
+//  横長＋綴じ目なし → 本の1ページが横向きに入っている（左に90°回して1ページずつ）
+export function guessLayout(canvas) {
+  if (canvas.width <= canvas.height * 1.15) return { rotate: 0, split: false };
+  return findGutter(canvas).found ? { rotate: 0, split: true } : { rotate: -90, split: false };
+}
+
+/**
+ * 開いたPDFを本として保存する
+ * opts: { name, dir: 'rtl' | 'ltr', shelfId, order, rotate: 0 | 90 | -90 | 180, split: boolean }
+ */
+export async function importPdf(doc, opts, onProgress) {
   const now = Date.now();
   const book = {
     id: uid(),
@@ -123,6 +184,7 @@ export async function importPdf(file, opts, onProgress) {
     name: opts.name,
     color: '#5d4037',
     dir: opts.dir,
+    spreadOffset: 0,
     shelfId: opts.shelfId,
     order: opts.order,
     createdAt: now,
@@ -134,26 +196,12 @@ export async function importPdf(file, opts, onProgress) {
   };
   const recs = [];
   let seq = 0;
-  const canvas = document.createElement('canvas');
   try {
     for (let n = 1; n <= doc.numPages; n++) {
-      const page = await doc.getPage(n);
-      const base = page.getViewport({ scale: 1 });
-      // 長い辺がおよそ2400pxになる大きさで描く（文字が読める解像度）
-      const scale = Math.min(4, 2400 / Math.max(base.width, base.height));
-      const vp = page.getViewport({ scale });
-      canvas.width = Math.round(vp.width);
-      canvas.height = Math.round(vp.height);
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      page.cleanup();
-
+      const canvas = rotateCanvas(await renderPdfPage(doc, n), opts.rotate || 0);
       const parts = [];
-      if (canvas.width > canvas.height * 1.15) {
-        // 横長 = 見開き → 綴じ目で左右に分ける
-        const gx = Math.round(canvas.width * findGutter(canvas));
+      if (opts.split && canvas.width > canvas.height) {
+        const gx = Math.round(canvas.width * findGutter(canvas).ratio);
         parts.push(['L', crop(canvas, 0, gx)], ['R', crop(canvas, gx, canvas.width - gx)]);
       } else {
         parts.push(['F', canvas]);
@@ -166,8 +214,7 @@ export async function importPdf(file, opts, onProgress) {
       onProgress && onProgress(n, doc.numPages);
     }
   } catch (e) {
-    // 途中で失敗したら、保存した分を片付ける
-    await db.deleteNotebook(book).catch(() => {});
+    await db.deleteNotebook(book).catch(() => {}); // 途中で失敗したら保存した分を片付ける
     throw e;
   } finally {
     doc.destroy();
