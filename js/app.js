@@ -4,12 +4,15 @@ import { loadSettings } from './settings.js';
 import { PAPERS } from './render.js';
 import { $, el, showMenu, hideMenu, openDialog, confirmDialog, toast, saveFile } from './ui.js';
 import { openEditor, closeEditor } from './editor.js';
+import { openReader, closeReader } from './reader.js';
+import { importPdf, thumbnail } from './scan.js';
 import { exportPdfFlow } from './pdf.js';
 
 export const COVER_COLORS = ['#b23a48', '#2d6a8f', '#3c7a4a', '#c47f2c', '#6a4c93', '#2f3e46', '#b5838d', '#8d6e63'];
 
 const shelfView = $('#shelf-view');
 const editorView = $('#editor-view');
+const readerView = $('#reader-view');
 const shelfEl = $('#shelf');
 
 /* ---------- 段（棚） ---------- */
@@ -32,11 +35,11 @@ async function nextOrder(shelfId) {
   return nbs.length ? Math.max(...nbs.map(orderOf)) + 1 : 0;
 }
 
-async function createNotebook(name, color, paper, shelfId = shelves[0].id) {
+async function createNotebook(name, color, paper, shelfId = shelves[0].id, coverImage = null) {
   const now = Date.now();
   const nb = {
     id: uid(), name, color, pageIds: [], createdAt: now, updatedAt: now, lastPage: 0,
-    shelfId, order: await nextOrder(shelfId),
+    shelfId, order: await nextOrder(shelfId), coverImage,
   };
   const page = { id: uid(), notebookId: nb.id, paper, strokes: [], images: [], createdAt: now };
   nb.pageIds = [page.id];
@@ -78,10 +81,12 @@ async function renderShelf() {
 }
 
 function bookEl(nb) {
-  const book = el('div', { class: 'book', style: `--cover:${nb.color}`, 'data-id': nb.id }, [
+  const meta = nb.kind === 'scan' ? `PDF・${nb.pageCount}ページ` : `${nb.pageIds.length} ページ`;
+  const book = el('div', { class: 'book' + (nb.coverImage ? ' has-photo' : ''), style: `--cover:${nb.color}`, 'data-id': nb.id }, [
     el('div', { class: 'book-label' }, el('span', { class: 'book-title', text: nb.name })),
-    el('div', { class: 'book-meta', text: `${nb.pageIds.length} ページ` }),
+    el('div', { class: 'book-meta', text: meta }),
   ]);
+  if (nb.coverImage) book.style.setProperty('--photo', `url("${nb.coverImage}")`);
   attachBook(book, nb);
   return book;
 }
@@ -230,8 +235,8 @@ async function endDrag() {
 function bookMenu(nb, x, y) {
   const items = [{ label: '名前・表紙を編集', action: () => editNotebook(nb) }];
   if (shelves.length > 1) items.push({ label: '別の段へ移動', action: () => moveToShelfMenu(nb, x, y) });
+  if (nb.kind !== 'scan') items.push({ label: '1冊まるごとPDFに書き出し', action: () => exportNotebook(nb) });
   items.push(
-    { label: '1冊まるごとPDFに書き出し', action: () => exportNotebook(nb) },
     '-',
     { label: '削除', danger: true, action: () => deleteNotebook(nb) },
   );
@@ -322,8 +327,10 @@ async function deleteShelf(sh) {
 }
 
 /* ---------- ノートの作成・編集・削除 ---------- */
-function notebookForm({ name, color, paper, isNew, shelfId }) {
-  const state = { name, color, paper, shelfId };
+const coverInput = $('#cover-input');
+
+function notebookForm({ name, color, paper, isNew, shelfId, coverImage = null }) {
+  const state = { name, color, paper, shelfId, coverImage };
   const input = el('input', { type: 'text', maxlength: '40', value: name });
   input.addEventListener('input', () => (state.name = input.value));
 
@@ -346,10 +353,45 @@ function notebookForm({ name, color, paper, isNew, shelfId }) {
   };
   drawSwatches();
 
+  // 表紙の写真
+  const preview = el('div', { class: 'cover-preview' });
+  const buttons = el('div', { class: 'cover-buttons' });
+  const drawCover = () => {
+    preview.style.backgroundImage = state.coverImage ? `url("${state.coverImage}")` : '';
+    preview.style.backgroundColor = state.coverImage ? '' : state.color;
+    preview.textContent = '';
+    buttons.innerHTML = '';
+    buttons.append(
+      el('button', {
+        text: state.coverImage ? '写真を変更' : '写真を選ぶ',
+        onclick: () => {
+          coverInput.onchange = async () => {
+            const f = coverInput.files[0];
+            coverInput.value = '';
+            if (!f) return;
+            try {
+              state.coverImage = await thumbnail(f);
+              drawCover();
+            } catch (e) {
+              toast('この画像は読み込めませんでした');
+            }
+          };
+          coverInput.click();
+        },
+      }),
+    );
+    if (state.coverImage) {
+      buttons.append(el('button', { text: '写真を外す', onclick: () => { state.coverImage = null; drawCover(); } }));
+    }
+  };
+  drawCover();
+
   const body = el('div', { class: 'form' }, [
     el('label', { class: 'field' }, [el('span', { text: '名前' }), input]),
     el('div', { class: 'field' }, [el('span', { text: '表紙の色' }), swatches]),
+    el('div', { class: 'field' }, [el('span', { text: '表紙の写真' }), el('div', { class: 'cover-field' }, [preview, buttons])]),
   ]);
+  swatches.addEventListener('click', () => drawCover()); // 色を変えたらプレビューにも反映
 
   const segField = (label, options, key) => {
     const seg = el('div', { class: 'seg wrap' });
@@ -370,6 +412,14 @@ function notebookForm({ name, color, paper, isNew, shelfId }) {
   return { body, state };
 }
 
+function addMenu() {
+  const r = $('#add-notebook-btn').getBoundingClientRect();
+  showMenu(r.right - 260, r.bottom + 6, [
+    { label: '新しいノート', action: addNotebook },
+    { label: 'PDFを読み込む（スキャンした本）', action: () => $('#pdf-input').click() },
+  ]);
+}
+
 async function addNotebook() {
   const { body, state } = notebookForm({
     name: '新しいノート',
@@ -387,14 +437,61 @@ async function addNotebook() {
     ],
   });
   if (!ok) return;
-  await createNotebook(state.name.trim(), state.color, state.paper, state.shelfId);
+  await createNotebook(state.name.trim(), state.color, state.paper, state.shelfId, state.coverImage);
   await renderShelf();
 }
 
-async function editNotebook(nb) {
-  const { body, state } = notebookForm({ name: nb.name, color: nb.color });
+/* ---------- PDF（Adobe Scan など）の読み込み ---------- */
+async function importPdfFile(file) {
+  const state = { name: file.name.replace(/\.pdf$/i, ''), dir: 'rtl', shelfId: shelves[0].id };
+  const input = el('input', { type: 'text', maxlength: '40', value: state.name });
+  input.addEventListener('input', () => (state.name = input.value));
+  const body = el('div', { class: 'form' }, [el('label', { class: 'field' }, [el('span', { text: '本の名前' }), input])]);
+  const segField = (label, options, key) => {
+    const seg = el('div', { class: 'seg wrap' });
+    const draw = () => {
+      seg.innerHTML = '';
+      for (const [k, text] of options) {
+        seg.append(el('button', { class: k === state[key] ? 'active' : '', text, onclick: () => { state[key] = k; draw(); } }));
+      }
+    };
+    draw();
+    body.append(el('div', { class: 'field' }, [el('span', { text: label }), seg]));
+  };
+  segField('開き方', [['rtl', '右開き（縦書き・漫画）'], ['ltr', '左開き（横書き）']], 'dir');
+  if (shelves.length > 1) segField('置く段', shelves.map((s) => [s.id, s.name]), 'shelfId');
+  body.append(el('p', { class: 'dialog-msg', text: '横長のページ（見開き）は、自動で左右の2ページに分けます。' }));
+
   const ok = await openDialog({
-    title: 'ノートを編集',
+    title: 'PDFを本として読み込む',
+    body,
+    buttons: [
+      { label: 'キャンセル', value: false },
+      { label: '読み込む', value: true, primary: true, validate: () => state.name.trim() !== '' },
+    ],
+  });
+  if (!ok) return;
+  const t = toast('PDFを読み込んでいます…', { persist: true });
+  try {
+    await importPdf(
+      file,
+      { name: state.name.trim(), dir: state.dir, shelfId: state.shelfId, order: await nextOrder(state.shelfId) },
+      (i, n) => t.update(`PDFを読み込んでいます… ${i}/${n}`),
+    );
+    t.close();
+    await renderShelf();
+    toast('本棚に追加しました');
+  } catch (e) {
+    console.error(e);
+    t.close();
+    toast(navigator.onLine ? 'このPDFは読み込めませんでした' : '初回の読み込みにはインターネット接続が必要です');
+  }
+}
+
+async function editNotebook(nb) {
+  const { body, state } = notebookForm({ name: nb.name, color: nb.color, coverImage: nb.coverImage || null });
+  const ok = await openDialog({
+    title: nb.kind === 'scan' ? '本を編集' : 'ノートを編集',
     body,
     buttons: [
       { label: 'キャンセル', value: false },
@@ -405,6 +502,7 @@ async function editNotebook(nb) {
   const fresh = await db.get('notebooks', nb.id);
   fresh.name = state.name.trim();
   fresh.color = state.color;
+  fresh.coverImage = state.coverImage;
   fresh.updatedAt = Date.now();
   await db.put('notebooks', fresh);
   await renderShelf();
@@ -431,20 +529,28 @@ async function openNotebook(id) {
   const nb = await db.get('notebooks', id);
   if (!nb) return;
   shelfView.classList.add('hidden');
+  if (nb.kind === 'scan') {
+    readerView.classList.remove('hidden');
+    await openReader(nb, { onExit: backToShelf });
+    return;
+  }
   editorView.classList.remove('hidden');
   await openEditor(nb, { onExit: backToShelf, onExportPdf: exportPdfFlow });
 }
 
 async function backToShelf() {
-  await closeEditor();
+  if (!readerView.classList.contains('hidden')) closeReader();
+  else await closeEditor();
   editorView.classList.add('hidden');
+  readerView.classList.add('hidden');
   shelfView.classList.remove('hidden');
   await renderShelf();
 }
 
 /* ---------- バックアップ ---------- */
 async function exportBackup() {
-  const notebooks = await db.getAll('notebooks');
+  // スキャンした本は元のPDFから読み込み直せるので、バックアップには含めない（容量が大きいため）
+  const notebooks = (await db.getAll('notebooks')).filter((n) => n.kind !== 'scan');
   const pages = await db.getAll('pages');
   const data = { app: 'ipad-note', version: 2, exportedAt: new Date().toISOString(), shelves, notebooks, pages };
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -453,7 +559,7 @@ async function exportBackup() {
   const filename = `note-backup-${stamp}.json`;
   await openDialog({
     title: 'バックアップを作成しました',
-    message: `ノート ${notebooks.length} 冊（${filename}）\n「ファイル」アプリやiCloud Driveに保存しておくと安心です。`,
+    message: `ノート ${notebooks.length} 冊（${filename}）\n「ファイル」アプリやiCloud Driveに保存しておくと安心です。\n※ PDFから読み込んだ本は含まれません（元のPDFから読み込み直せます）。`,
     buttons: [
       { label: '閉じる' },
       { label: '保存・共有', primary: true, onClick: () => saveFile(blob, filename) },
@@ -498,7 +604,12 @@ async function init() {
     await db.put('meta', { key: 'seeded', value: true });
   }
 
-  $('#add-notebook-btn').addEventListener('click', addNotebook);
+  $('#add-notebook-btn').addEventListener('click', addMenu);
+  $('#pdf-input').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) importPdfFile(f);
+  });
   $('#shelf-menu-btn').addEventListener('click', (e) => {
     const r = e.currentTarget.getBoundingClientRect();
     showMenu(r.right - 220, r.bottom + 6, [

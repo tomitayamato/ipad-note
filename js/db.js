@@ -1,6 +1,6 @@
 // IndexedDB の薄いラッパー
 const DB_NAME = 'ipad-note';
-const VERSION = 1;
+const VERSION = 2; // 2: スキャンした本のページ（scans）を追加
 let dbPromise = null;
 
 function open() {
@@ -9,12 +9,23 @@ function open() {
       const req = indexedDB.open(DB_NAME, VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
-        db.createObjectStore('notebooks', { keyPath: 'id' });
-        const pages = db.createObjectStore('pages', { keyPath: 'id' });
-        pages.createIndex('notebookId', 'notebookId');
-        db.createObjectStore('meta', { keyPath: 'key' });
+        const has = (n) => db.objectStoreNames.contains(n);
+        if (!has('notebooks')) db.createObjectStore('notebooks', { keyPath: 'id' });
+        if (!has('pages')) {
+          const pages = db.createObjectStore('pages', { keyPath: 'id' });
+          pages.createIndex('notebookId', 'notebookId');
+        }
+        if (!has('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+        if (!has('scans')) {
+          const scans = db.createObjectStore('scans', { keyPath: 'id' });
+          scans.createIndex('bookId', 'bookId');
+        }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
     });
   }
@@ -45,13 +56,17 @@ export const db = {
   pagesOf: (notebookId) =>
     run('pages', 'readonly', (t) => t.objectStore('pages').index('notebookId').getAll(notebookId)),
 
+  scansOf: (bookId) => run('scans', 'readonly', (t) => t.objectStore('scans').index('bookId').getAll(bookId)),
+
   deleteNotebook: (nb) =>
-    run(['notebooks', 'pages'], 'readwrite', (t) => {
+    run(['notebooks', 'pages', 'scans'], 'readwrite', (t) => {
       t.objectStore('notebooks').delete(nb.id);
-      const ps = t.objectStore('pages');
-      ps.index('notebookId').getAllKeys(nb.id).onsuccess = (e) => {
-        for (const key of e.target.result) ps.delete(key);
-      };
+      for (const [store, index] of [['pages', 'notebookId'], ['scans', 'bookId']]) {
+        const os = t.objectStore(store);
+        os.index(index).getAllKeys(nb.id).onsuccess = (e) => {
+          for (const key of e.target.result) os.delete(key);
+        };
+      }
     }),
 
   importAll: (data) =>

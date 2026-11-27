@@ -564,3 +564,67 @@ svg.filled, .round-btn svg circle { fill: currentColor; stroke: none; }
   #nb-title { display: none; }
   .tbtn.wide span { display: none; }
 }
+
+/* ================= 表紙の写真 ================= */
+.book.has-photo {
+  background-image:
+    linear-gradient(90deg, rgba(0, 0, 0, .32) 0, rgba(0, 0, 0, .08) 9px, rgba(255, 255, 255, .16) 11px, transparent 15px),
+    var(--photo);
+  background-size: auto, cover;
+  background-position: center;
+}
+.book.has-photo .book-label {
+  top: auto; bottom: 26px; left: 16px; right: 8px;
+  min-height: 0;
+  padding: 4px 6px;
+  background: rgba(251, 247, 239, .92);
+}
+.book.has-photo .book-title { font-size: 12.5px; -webkit-line-clamp: 2; }
+.book.has-photo .book-meta { right: 8px; bottom: 7px; padding: 1px 6px; border-radius: 8px; background: rgba(0, 0, 0, .5); color: #fff; }
+.cover-field { display: flex; align-items: center; gap: 12px; }
+.cover-preview {
+  width: 54px; height: 76px; flex: none;
+  border-radius: 3px 6px 6px 3px;
+  background: #ece6de center / cover no-repeat;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+  display: grid; place-items: center;
+  font-size: 11px; color: var(--muted);
+}
+.cover-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.cover-buttons button { height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 14px; }
+
+/* ================= スキャンした本のリーダー ================= */
+#reader-view { background: #2a2622; }
+#reader-title { margin-left: 6px; font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#reader-view.immersive .reader-bar { display: none; }
+.dir-btn { height: 34px; padding: 0 14px; border: 1px solid var(--line); border-radius: 17px; background: #fff; font-size: 14px; color: var(--accent); font-weight: 600; }
+.reader-stage { position: relative; flex: 1; overflow: hidden; touch-action: none; }
+.reader-track { position: absolute; inset: 0; will-change: transform; }
+.slide {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  padding: 10px calc(env(safe-area-inset-right) + 10px) calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px);
+}
+.slide img {
+  display: block;
+  max-width: 100%; max-height: 100%;
+  object-fit: contain;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .45);
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+.slide.two img { max-width: 50%; }
+.reader-end { color: #b9b0a5; font-size: 15px; }
+.reader-num {
+  position: absolute; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 12px);
+  transform: translateX(-50%);
+  padding: 5px 14px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, .55);
+  color: #fff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+#reader-view.immersive .reader-num { opacity: 0; }

@@ -114,12 +114,33 @@
     </div>
   </section>
 
+  <!-- スキャンした本のリーダー -->
+  <section id="reader-view" class="view hidden">
+    <header class="toolbar reader-bar">
+      <div class="tb-left">
+        <button id="reader-back" class="tbtn wide" aria-label="本棚へ">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg><span>本棚</span>
+        </button>
+        <span id="reader-title"></span>
+      </div>
+      <div class="tb-right">
+        <button id="reader-dir" class="dir-btn" aria-label="開き方の切り替え">右開き</button>
+      </div>
+    </header>
+    <div id="reader-stage" class="reader-stage">
+      <div id="reader-track" class="reader-track"></div>
+      <div class="reader-num"><span id="reader-num"></span></div>
+    </div>
+  </section>
+
   <div id="menu-backdrop" class="menu-backdrop hidden"></div>
   <div id="menu" class="context-menu hidden"></div>
   <div id="dialog" class="dialog-backdrop hidden"><div class="dialog"></div></div>
   <div id="toast" class="toast hidden"></div>
   <input id="import-input" type="file" accept="application/json,.json" hidden>
   <input id="image-input" type="file" accept="image/*" hidden>
+  <input id="pdf-input" type="file" accept="application/pdf,.pdf" hidden>
+  <input id="cover-input" type="file" accept="image/*" hidden>
 
   <script type="module" src="js/app.js"></script>
 </body>
