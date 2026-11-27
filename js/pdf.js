@@ -14,7 +14,6 @@ function pdfText(s) {
 }
 
 export async function pagesToPdf(pages, title, onProgress) {
-  await preloadImages(pages);
   const canvas = document.createElement('canvas');
   canvas.width = PX_W;
   canvas.height = PX_H;
@@ -52,6 +51,7 @@ export async function pagesToPdf(pages, title, onProgress) {
     const contentNum = pageNum + 1;
     const imgNum = pageNum + 2;
 
+    await preloadImages([pages[i]]); // 1ページずつ読み込む（スキャンした本はページ数が多いため）
     ctx.setTransform(k, 0, 0, k, 0, 0);
     renderPage(ctx, pages[i]);
     const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.9));

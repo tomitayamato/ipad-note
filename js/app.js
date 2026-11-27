@@ -5,7 +5,7 @@ import { PAPERS } from './render.js';
 import { $, el, showMenu, hideMenu, openDialog, confirmDialog, toast, saveFile } from './ui.js';
 import { openEditor, closeEditor } from './editor.js';
 import { openReader, closeReader } from './reader.js';
-import { openPdf, renderPdfPage, guessLayout, rotateCanvas, importPdf, thumbnail } from './scan.js';
+import { openPdf, renderPdfPage, guessLayout, rotateCanvas, importPdf, thumbnail, ensureBookPages } from './scan.js';
 import { exportPdfFlow } from './pdf.js';
 
 export const COVER_COLORS = ['#b23a48', '#2d6a8f', '#3c7a4a', '#c47f2c', '#6a4c93', '#2f3e46', '#b5838d', '#8d6e63'];
@@ -81,7 +81,7 @@ async function renderShelf() {
 }
 
 function bookEl(nb) {
-  const meta = nb.kind === 'scan' ? `PDF・${nb.pageCount}ページ` : `${nb.pageIds.length} ページ`;
+  const meta = nb.kind === 'scan' ? `PDF・${nb.pageIds.length || nb.pageCount}ページ` : `${nb.pageIds.length} ページ`;
   const book = el('div', { class: 'book' + (nb.coverImage ? ' has-photo' : ''), style: `--cover:${nb.color}`, 'data-id': nb.id }, [
     el('div', { class: 'book-label' }, el('span', { class: 'book-title', text: nb.name })),
     el('div', { class: 'book-meta', text: meta }),
@@ -235,7 +235,7 @@ async function endDrag() {
 function bookMenu(nb, x, y) {
   const items = [{ label: '名前・表紙を編集', action: () => editNotebook(nb) }];
   if (shelves.length > 1) items.push({ label: '別の段へ移動', action: () => moveToShelfMenu(nb, x, y) });
-  if (nb.kind !== 'scan') items.push({ label: '1冊まるごとPDFに書き出し', action: () => exportNotebook(nb) });
+  items.push({ label: nb.kind === 'scan' ? '書き込み入りでPDFに書き出し' : '1冊まるごとPDFに書き出し', action: () => exportNotebook(nb) });
   items.push(
     '-',
     { label: '削除', danger: true, action: () => deleteNotebook(nb) },
@@ -580,6 +580,7 @@ async function deleteNotebook(nb) {
 
 async function exportNotebook(nb) {
   const fresh = await db.get('notebooks', nb.id);
+  if (fresh.kind === 'scan') await ensureBookPages(fresh); // 以前の形式の本も書き出せるように
   const list = await db.pagesOf(nb.id);
   const byId = new Map(list.map((p) => [p.id, p]));
   const pages = fresh.pageIds.map((id) => byId.get(id)).filter(Boolean);
@@ -591,13 +592,35 @@ async function openNotebook(id) {
   const nb = await db.get('notebooks', id);
   if (!nb) return;
   shelfView.classList.add('hidden');
-  if (nb.kind === 'scan') {
-    readerView.classList.remove('hidden');
-    await openReader(nb, { onExit: backToShelf });
-    return;
-  }
+  if (nb.kind === 'scan') return openBookReader(nb);
   editorView.classList.remove('hidden');
   await openEditor(nb, { onExit: backToShelf, onExportPdf: exportPdfFlow });
+}
+
+// 本：読むモード
+async function openBookReader(nb) {
+  shelfView.classList.add('hidden');
+  editorView.classList.add('hidden');
+  readerView.classList.remove('hidden');
+  await openReader(nb, { onExit: backToShelf, onWrite: openBookWriter });
+}
+
+// 本：書くモード（ノートの道具一式）。戻ると読むモードの同じページに戻る
+async function openBookWriter(nb, pageIndex) {
+  closeReader();
+  readerView.classList.add('hidden');
+  editorView.classList.remove('hidden');
+  nb.lastPage = pageIndex;
+  await openEditor(nb, {
+    backLabel: '読む',
+    onExportPdf: exportPdfFlow,
+    onExit: async () => {
+      await closeEditor();
+      const fresh = await db.get('notebooks', nb.id);
+      editorView.classList.add('hidden');
+      await openBookReader(fresh);
+    },
+  });
 }
 
 async function backToShelf() {
@@ -613,7 +636,8 @@ async function backToShelf() {
 async function exportBackup() {
   // スキャンした本は元のPDFから読み込み直せるので、バックアップには含めない（容量が大きいため）
   const notebooks = (await db.getAll('notebooks')).filter((n) => n.kind !== 'scan');
-  const pages = await db.getAll('pages');
+  const keep = new Set(notebooks.map((n) => n.id));
+  const pages = (await db.getAll('pages')).filter((p) => keep.has(p.notebookId));
   const data = { app: 'ipad-note', version: 2, exportedAt: new Date().toISOString(), shelves, notebooks, pages };
   const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
   const d = new Date();
@@ -621,7 +645,7 @@ async function exportBackup() {
   const filename = `note-backup-${stamp}.json`;
   await openDialog({
     title: 'バックアップを作成しました',
-    message: `ノート ${notebooks.length} 冊（${filename}）\n「ファイル」アプリやiCloud Driveに保存しておくと安心です。\n※ PDFから読み込んだ本は含まれません（元のPDFから読み込み直せます）。`,
+    message: `ノート ${notebooks.length} 冊（${filename}）\n「ファイル」アプリやiCloud Driveに保存しておくと安心です。\n※ PDFから読み込んだ本（本への書き込みを含む）は含まれません。本は「書き込み入りでPDFに書き出し」で残せます。`,
     buttons: [
       { label: '閉じる' },
       { label: '保存・共有', primary: true, onClick: () => saveFile(blob, filename) },

@@ -219,9 +219,60 @@ export async function importPdf(doc, opts, onProgress) {
   } finally {
     doc.destroy();
   }
-  book.pageCount = recs.length;
   const first = readingOrder(recs, book.dir)[0];
   if (first) book.coverImage = await thumbnail(first.blob);
-  await db.put('notebooks', book);
+  await createPagesForScans(book, recs); // 本を保存（各ページ＝スキャンを下敷きにしたノートのページ）
   return book;
+}
+
+/* ---------- 本のページ＝「スキャン画像を下敷きにしたノートのページ」 ---------- */
+// こうしておくと、ノートの道具（ペン・消しゴム・図形・写真・ページの差し込み）がそのまま使える
+
+async function createPagesForScans(book, recs) {
+  const now = Date.now();
+  const pages = readingOrder(recs, book.dir).map((r) => ({
+    id: uid(),
+    notebookId: book.id,
+    paper: 'blank',
+    strokes: [],
+    images: [],
+    scanId: r.id,
+    scanSrc: r.src,
+    scanHalf: r.half,
+    createdAt: now,
+  }));
+  for (const p of pages) await db.put('pages', p);
+  book.pageIds = pages.map((p) => p.id);
+  book.pageCount = pages.length;
+  await db.put('notebooks', book);
+  return pages;
+}
+
+// 本のページ一覧を返す。以前の形式（ページ情報なし）の本は、ここで自動的に変換する
+export async function ensureBookPages(book) {
+  if (!book.pageIds || !book.pageIds.length) {
+    const recs = await db.scansOf(book.id);
+    return createPagesForScans(book, recs);
+  }
+  const list = await db.pagesOf(book.id);
+  const byId = new Map(list.map((p) => [p.id, p]));
+  return book.pageIds.map((id) => byId.get(id)).filter(Boolean);
+}
+
+// 開き方（右開き⇔左開き）を切り替える：同じ見開きから分けた左右のページの順番を入れ替える
+export async function toggleBookDir(book, pages) {
+  book.dir = book.dir === 'rtl' ? 'ltr' : 'rtl';
+  const out = pages.slice();
+  for (let i = 0; i < out.length - 1; i++) {
+    const a = out[i];
+    const b = out[i + 1];
+    if (a.scanId && b.scanId && a.scanSrc === b.scanSrc && a.scanHalf !== 'F' && b.scanHalf !== 'F' && a.scanHalf !== b.scanHalf) {
+      out[i] = b;
+      out[i + 1] = a;
+      i++;
+    }
+  }
+  book.pageIds = out.map((p) => p.id);
+  await db.put('notebooks', book);
+  return out;
 }

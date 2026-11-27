@@ -2,7 +2,7 @@
 import { db, uid } from './db.js';
 import {
   PAGE_W, PAGE_H, PENS, ERASER, COLORS, PAPERS,
-  renderPage, drawPaper, drawInk, drawStroke, drawImages, setImageLoadHandler, preloadImages,
+  renderPage, drawBackground, drawInk, drawStroke, drawImages, setImageLoadHandler, preloadImages,
 } from './render.js';
 import { recognizeShape } from './shapes.js';
 import { $, el, showMenu, toast, confirmDialog } from './ui.js';
@@ -61,6 +61,7 @@ export async function openEditor(notebook, opts) {
   tool = 'pen';
   isOpen = true;
   $('#nb-title').textContent = nb.name;
+  $('#back-btn span').textContent = opts.backLabel || '本棚'; // 本の書くモードでは「読む」に戻る
   closePanels();
   view.rot = 0;
   resize();
@@ -215,7 +216,7 @@ function composite() {
   bctx.restore();
   bctx.save();
   clipPage(bctx);
-  drawPaper(bctx, pages[cur].paper);
+  drawBackground(bctx, pages[cur]); // 用紙（スキャンした本なら、その下敷き）
   drawImages(bctx, pages[cur]);
   bctx.setTransform(1, 0, 0, 1, 0, 0);
   bctx.drawImage(ink, 0, 0);
@@ -1165,6 +1166,8 @@ function goTo(i) {
   redraw();
   updateUI();
   if (pagesPanel.classList.contains('open')) renderPagesPanel();
+  // 前後のページの下敷き（スキャン画像）を先に読み込んでおく（めくりが滑らかになる）
+  preloadImages([pages[cur - 1], pages[cur + 1]].filter(Boolean));
 }
 
 async function addPage(at = pages.length) {
@@ -1188,6 +1191,8 @@ async function deletePage(i) {
   dirtyPages.delete(p);
   nb.pageIds = pages.map((x) => x.id);
   await db.del('pages', p.id);
+  if (p.scanId) await db.del('scans', p.scanId); // スキャンしたページなら、その画像も消す
+  nb.pageCount = pages.length;
   await db.put('notebooks', nb);
   const next = cur > i ? cur - 1 : Math.min(cur, pages.length - 1);
   goTo(next);
@@ -1247,23 +1252,28 @@ async function exportAll() {
 }
 
 /* ================= ページ一覧パネル ================= */
+let thumbJob = 0;
 async function renderPagesPanel() {
-  await preloadImages(pages);
+  const job = ++thumbJob;
   const list = $('#pages-list');
   list.innerHTML = '';
   const TW = 200;
+  const thumbs = [];
   pages.forEach((p, i) => {
     const thumb = el('canvas', { class: 'pi-thumb' });
     thumb.width = TW;
     thumb.height = Math.round((TW * PAGE_H) / PAGE_W);
-    const tctx = thumb.getContext('2d');
-    tctx.scale(TW / PAGE_W, TW / PAGE_W);
-    renderPage(tctx, p);
+    thumbs.push([thumb, p]);
     thumb.addEventListener('click', () => goTo(i));
 
-    const seg = el('div', { class: 'seg small' });
-    for (const [k, label] of Object.entries(PAPERS)) {
-      seg.append(el('button', { class: p.paper === k ? 'active' : '', text: label, onclick: () => setPaper(i, k) }));
+    let seg;
+    if (p.scanId) {
+      seg = el('div', { class: 'pi-kind', text: '本のページ' });
+    } else {
+      seg = el('div', { class: 'seg small' });
+      for (const [k, label] of Object.entries(PAPERS)) {
+        seg.append(el('button', { class: p.paper === k ? 'active' : '', text: label, onclick: () => setPaper(i, k) }));
+      }
     }
     const actions = el('div', { class: 'pi-actions' }, [
       el('button', { text: '↑', 'aria-label': '上へ', disabled: i === 0 ? '' : null, onclick: () => movePage(i, -1) }),
@@ -1280,6 +1290,15 @@ async function renderPagesPanel() {
   });
   const currentEl = list.querySelector('.current');
   if (currentEl) currentEl.scrollIntoView({ block: 'nearest' });
+  // サムネイルは今のページの近くから順に描く（本はページ数が多いので1枚ずつ）
+  const order = thumbs.map((t, i) => [t, Math.abs(i - cur)]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+  for (const [thumb, p] of order) {
+    if (job !== thumbJob || !pagesPanel.classList.contains('open')) return;
+    await preloadImages([p]);
+    const tctx = thumb.getContext('2d');
+    tctx.setTransform(thumb.width / PAGE_W, 0, 0, thumb.width / PAGE_W, 0, 0);
+    renderPage(tctx, p);
+  }
 }
 
 function togglePagesPanel() {

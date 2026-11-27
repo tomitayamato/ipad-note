@@ -1,27 +1,26 @@
 // スキャンした本のリーダー：縦向き = 1ページ / 横向き = 見開き、スワイプでページ送り（漫画アプリのように）
 import { db } from './db.js';
 import { $, el, toast, showMenu } from './ui.js';
-import { readingOrder } from './scan.js';
+import { ensureBookPages, toggleBookDir } from './scan.js';
+import { PAGE_W, PAGE_H, renderPage, preloadImages } from './render.js';
 
 const viewEl = $('#reader-view');
 const stageEl = $('#reader-stage');
 const track = $('#reader-track');
 
 let book = null;
-let recs = [];
-let order = []; // 読む順番に並べたページ
+let order = []; // 読む順番に並べたページ（ノートのページ：スキャンの下敷き＋書き込み、または差し込んだメモ）
 let pos = 0; // 今表示している最初のページ（order の位置）
 let spread = false; // 見開き表示か
 let hooks = {};
 let isOpen = false;
-const urls = new Map(); // ページID → 画像URL
+const urls = new Map(); // ページID → 画像URL（Promise）
 
 /* ---------- 開く・閉じる ---------- */
 export async function openReader(b, opts) {
   book = b;
   hooks = opts;
-  recs = await db.scansOf(b.id);
-  order = readingOrder(recs, book.dir);
+  order = await ensureBookPages(book);
   isOpen = true;
   $('#reader-title').textContent = book.name;
   viewEl.classList.remove('immersive');
@@ -35,7 +34,7 @@ export function closeReader() {
   if (!isOpen) return;
   isOpen = false;
   save();
-  for (const u of urls.values()) URL.revokeObjectURL(u);
+  for (const p of urls.values()) p.then((u) => u && URL.revokeObjectURL(u));
   urls.clear();
   track.innerHTML = '';
 }
@@ -63,21 +62,45 @@ const prevStart = (s) => (s <= 0 ? -1 : startOf(s - 1));
 // 「次のページ」が画面のどちら側から来るか：右開き = 左側 / 左開き = 右側
 const nextSide = () => (book.dir === 'rtl' ? -1 : 1);
 
-function urlFor(rec) {
-  let u = urls.get(rec.id);
-  if (!u) {
-    u = URL.createObjectURL(rec.blob);
-    urls.set(rec.id, u);
+// ページの表示用画像。書き込みのないスキャンページはスキャン画像そのまま、
+// 書き込みのあるページや差し込んだメモは、ノートと同じ描き方で画像にする
+function urlFor(page) {
+  let p = urls.get(page.id);
+  if (!p) {
+    p = (async () => {
+      if (page.scanId && !page.strokes.length && !(page.images || []).length) {
+        const rec = await db.get('scans', page.scanId);
+        if (rec) return URL.createObjectURL(rec.blob);
+      }
+      await preloadImages([page]);
+      const c = document.createElement('canvas');
+      c.width = 1240;
+      c.height = Math.round((1240 * PAGE_H) / PAGE_W);
+      const x = c.getContext('2d');
+      x.setTransform(1240 / PAGE_W, 0, 0, 1240 / PAGE_W, 0, 0);
+      renderPage(x, page);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.88));
+      return URL.createObjectURL(blob);
+    })().catch(() => null);
+    urls.set(page.id, p);
   }
-  return u;
+  return p;
+}
+
+function pageImg(page) {
+  const img = el('img', { alt: '', draggable: 'false' });
+  urlFor(page).then((u) => {
+    if (u) img.src = u;
+  });
+  return img;
 }
 
 // 今のページから遠い画像は解放してメモリを節約
 function trimUrls() {
   const keep = new Set(order.slice(Math.max(0, pos - 4), pos + 6).map((r) => r.id));
-  for (const [id, u] of urls) {
+  for (const [id, p] of urls) {
     if (!keep.has(id)) {
-      URL.revokeObjectURL(u);
+      p.then((u) => u && URL.revokeObjectURL(u));
       urls.delete(id);
     }
   }
@@ -94,9 +117,9 @@ function slideFor(p) {
     slide.classList.add('two');
     // 右開きは「先のページ」が右側
     const visual = book.dir === 'rtl' ? [list[1], list[0]] : list;
-    for (const r of visual) slide.append(el('img', { src: urlFor(r), alt: '', draggable: 'false' }));
+    for (const pg of visual) slide.append(pageImg(pg));
   } else {
-    slide.append(el('img', { src: urlFor(list[0]), alt: '', draggable: 'false' }));
+    slide.append(pageImg(list[0]));
   }
   return slide;
 }
@@ -210,10 +233,9 @@ function updateDirButton() {
   $('#reader-dir').textContent = book.dir === 'rtl' ? '右開き' : '左開き';
 }
 
-$('#reader-dir').addEventListener('click', () => {
+$('#reader-dir').addEventListener('click', async () => {
   const current = order[pos];
-  book.dir = book.dir === 'rtl' ? 'ltr' : 'rtl';
-  order = readingOrder(recs, book.dir);
+  order = await toggleBookDir(book, order);
   pos = startOf(Math.max(0, order.indexOf(current)));
   updateDirButton();
   save();
@@ -222,6 +244,12 @@ $('#reader-dir').addEventListener('click', () => {
 });
 
 $('#reader-back').addEventListener('click', () => hooks.onExit && hooks.onExit());
+
+// 書くモードへ：今のページをノートの編集画面で開く
+$('#reader-write').addEventListener('click', () => {
+  save();
+  if (hooks.onWrite) hooks.onWrite(book, pos);
+});
 
 // 横向き（見開き）で、組み合わせが 3｜4 のようにずれている時に直す
 $('#reader-more').addEventListener('click', (e) => {

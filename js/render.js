@@ -1,4 +1,6 @@
 // ページ・ストロークの描画（画面表示・サムネイル・PDF で共通）
+import { db } from './db.js';
+
 export const PAGE_W = 1000;
 export const PAGE_H = 1414; // A4 比率
 
@@ -164,10 +166,64 @@ export function drawImages(ctx, page) {
   }
 }
 
-// PDF・サムネイル用：画像の読み込みを待つ
+/* ---------- スキャンした本のページ（下敷き）。ノートのページの一番下に描く ---------- */
+// 画像は大きいので、最近使った分だけ覚えておく
+const scanCache = new Map(); // scanId -> { img, url, promise }
+const SCAN_CACHE_MAX = 16;
+
+export function loadScan(id) {
+  let e = scanCache.get(id);
+  if (e) {
+    scanCache.delete(id); // 最近使ったものとして並べ直す
+    scanCache.set(id, e);
+    return e.promise;
+  }
+  e = { img: null, url: null };
+  e.promise = db.get('scans', id).then(
+    (rec) =>
+      new Promise((resolve) => {
+        if (!rec) return resolve(null);
+        const im = new Image();
+        e.url = URL.createObjectURL(rec.blob);
+        im.onload = () => {
+          e.img = im;
+          resolve(im);
+          if (onImageLoad) onImageLoad();
+        };
+        im.onerror = () => resolve(null);
+        im.src = e.url;
+      }),
+  );
+  scanCache.set(id, e);
+  while (scanCache.size > SCAN_CACHE_MAX) {
+    const [k, old] = scanCache.entries().next().value;
+    scanCache.delete(k);
+    if (old.url) URL.revokeObjectURL(old.url);
+  }
+  return e.promise;
+}
+
+// 用紙＋スキャン画像（あれば）を描く
+export function drawBackground(ctx, page) {
+  drawPaper(ctx, page.paper);
+  if (!page.scanId) return;
+  const e = scanCache.get(page.scanId);
+  const im = e && e.img;
+  if (!im) {
+    loadScan(page.scanId); // 読み込み終わったら描き直される
+    return;
+  }
+  const k = Math.min(PAGE_W / im.naturalWidth, PAGE_H / im.naturalHeight);
+  const w = im.naturalWidth * k;
+  const h = im.naturalHeight * k;
+  ctx.drawImage(im, (PAGE_W - w) / 2, (PAGE_H - h) / 2, w, h);
+}
+
+// PDF・サムネイル用：画像（貼り付けた画像・スキャンの下敷き）の読み込みを待つ
 export function preloadImages(pages) {
   const waits = [];
   for (const p of pages) {
+    if (p.scanId) waits.push(loadScan(p.scanId));
     for (const it of p.images || []) {
       getImage(it);
       const im = imgCache.get(it.id);
@@ -183,7 +239,7 @@ export function preloadImages(pages) {
 }
 
 export function renderPage(ctx, page) {
-  drawPaper(ctx, page.paper);
+  drawBackground(ctx, page);
   drawImages(ctx, page);
   const { width, height } = ctx.canvas;
   if (!scratch) scratch = document.createElement('canvas');
